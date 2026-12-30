@@ -1,6 +1,6 @@
 # IronDrive Desktop: design
 
-Status: design. Nothing here is implemented yet. This is the plan the code
+Status: slice 1 (app skeleton and releases, §12) is in. This is the plan the code
 follows, slice by slice (§12).
 
 IronDrive Desktop shows an IronDrive account as a drive on the computer. The
@@ -972,7 +972,7 @@ The same setup as our other Tauri desktop client:
 
 | OS | Packages | Notes |
 |---|---|---|
-| Windows | NSIS installer, per user (no admin needed); `.msi` for stable releases | WiX rejects `-rc` versions, so pre-releases are NSIS only. The uninstaller unregisters the sync root |
+| Windows | NSIS installer, per user (no admin needed); no `.msi` for now | WiX rejects `-rc` versions. The uninstaller unregisters the sync root |
 | macOS | Notarized `.dmg` with a universal app, extension included | Needs §9.3 |
 | Linux | `.deb`, `.rpm` (both depend on `fuse3`), AppImage, built on Ubuntu 22.04 | Arch PKGBUILD in `packaging/arch/`. A systemd user unit ships with the packages |
 

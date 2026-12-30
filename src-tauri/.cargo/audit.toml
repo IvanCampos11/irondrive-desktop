@@ -1,0 +1,7 @@
+[advisories]
+# RUSTSEC-2026-0724 (zbus: a message with an unknown header field can drop the
+# D-Bus connection). Fixed in zbus 6.9. The Tauri 2 plugins (opener,
+# single-instance) have no release on zbus 6.9 yet. The effect is a lost
+# session-bus connection for the app (single-instance, opening links), not code
+# execution or data exposure. Remove this once they move to zbus >= 6.9.
+ignore = ["RUSTSEC-2026-0724"]

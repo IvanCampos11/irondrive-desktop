@@ -1,9 +1,7 @@
 # Releasing IronDrive Desktop
 
-Releases are automatic once the release workflows are in (slice 1 in
-`docs/design.md` §12). You pick the version bump with a PR label and write
-the release notes in the PR description, and CI does the rest. Until the
-workflows land, merging doesn't cut anything.
+Releases are automatic. You pick the version bump with a PR label and write
+the release notes in the PR description, and CI does the rest.
 
 ## The flow
 
@@ -12,6 +10,8 @@ feature PR ──merge──▶ dev ──▶ v0.2.0-rc.1   pre-release
 feature PR ──merge──▶ dev ──▶ v0.2.0-rc.2
 dev ──────── merge ─▶ main ─▶ v0.2.0        stable release
 ```
+
+The first `semver-minor` merge into `dev` cuts `v0.1.0-rc.1`.
 
 1. **Branch from `dev` and open a PR into `dev`** with one version label:
    `semver-major`, `semver-minor` or `semver-patch`. No label means merging
@@ -53,8 +53,9 @@ A GitHub release with generated notes, `SHA256SUMS` and:
 - **Linux** (built on Ubuntu 22.04 for wide glibc compatibility): `.deb` and
   `.rpm` (both depend on `fuse3`) and an `.AppImage`, all signed for the
   updater.
-- **Windows:** an NSIS installer (`*-setup.exe`), plus an `.msi` for stable
-  releases (WiX rejects pre-release versions like `-rc.1`).
+- **Windows:** an NSIS installer (`*-setup.exe`). A failed Windows build
+  doesn't block the release. No `.msi` for now: WiX rejects pre-release
+  versions like `-rc.1`.
 - **macOS:** a notarized `.dmg`, once the File Provider drive is in and
   the app can be signed (`docs/design.md` §9.3).
 
@@ -72,7 +73,12 @@ The committed versions are only used for local builds.
 
 - `auto-tag-release.yml` runs on every push to `dev`/`main`, finds the merged
   PR, works out the next tag, pushes it and starts `release.yml`.
-- Branches are deleted automatically after their PR is merged.
+- CI builds the packages on every PR (unsigned), installs the `.deb` and
+  starts it; the screenshot is in the `smoke-test` artifact.
+- The updater signing key and its password are the repository secrets
+  `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; the
+  public key is in `src-tauri/tauri.conf.json`. Keep an offline copy of the
+  private key: installed copies only accept updates signed with it.
 - Dependabot only opens **security** PRs (Rust and npm), labelled `security`
   and `semver-patch`.
 - The `irondrive-crypto` pin and the copied IronDrive UI files move together,
