@@ -1,0 +1,187 @@
+name: Release
+
+# Builds and publishes a release for every version tag:
+#   vX.Y.Z        (from main) -> stable release
+#   vX.Y.Z-rc.N   (from dev)  -> pre-release
+# Auto Tag Release starts this with workflow_dispatch on the new tag; pushing
+# a tag by hand starts it too.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  LINUX_DEPS: libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config rpm
+
+jobs:
+  meta:
+    name: Check tag
+    runs-on: ubuntu-latest
+    outputs:
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: meta
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "::error::Run this workflow on a tag (vX.Y.Z or vX.Y.Z-rc.N), not a branch."; exit 1
+          fi
+          commit="$(git rev-list -n 1 "$tag")"
+          git fetch -q origin main dev --no-tags
+          if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            branch=main; prerelease=false
+          elif [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+            branch=dev; prerelease=true
+          else
+            echo "::error::Tag $tag is not vX.Y.Z or vX.Y.Z-rc.N"; exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" "origin/$branch" \
+             && ! { [ "$prerelease" = true ] && git merge-base --is-ancestor "$commit" origin/main; }; then
+            echo "::error::$tag must point to a commit on $branch."; exit 1
+          fi
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: meta
+    runs-on: ${{ matrix.os }}
+    # Linux comes first; a failed Windows build doesn't block the release.
+    continue-on-error: ${{ matrix.optional }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Older Ubuntu = older glibc, so the packages run on more distros.
+          - { name: Linux, os: ubuntu-22.04, bundles: "deb,rpm,appimage", optional: false }
+          # No MSI: WiX rejects -rc versions.
+          - { name: Windows, os: windows-latest, bundles: "nsis", optional: true }
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_DEPS
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.name }}
+      - name: Stamp version
+        shell: bash
+        run: |
+          py=$(command -v python3 || command -v python)
+          "$py" .github/scripts/set_version.py "$GITHUB_REF_NAME" package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml
+      - run: npm ci
+      - name: Build installers
+        shell: bash
+        run: npx tauri build --bundles "${{ matrix.bundles }}"
+        env:
+          # Signs the updater artifacts (AppImage, deb, rpm, setup.exe) so
+          # installed copies accept them; see tauri.conf.json plugins.updater.pubkey.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Collect installers
+        shell: bash
+        run: |
+          mkdir dist-release
+          find src-tauri/target/release/bundle \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.sig' \) \
+            -exec cp {} dist-release/ \;
+          ls -la dist-release
+          [ -n "$(ls dist-release)" ]
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: dist-release/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: [meta, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Updater manifest (latest.json)
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: python3 .github/scripts/updater_manifest.py dist "$TAG" "$REPO"
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Write release notes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git fetch -q --tags --force
+          python3 .github/scripts/release_notes.py --repo "${{ github.repository }}" --tag "${{ github.ref_name }}" > notes.md
+          cat notes.md
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: IronDrive Desktop ${{ github.ref_name }}
+          body_path: notes.md
+          prerelease: ${{ needs.meta.outputs.prerelease }}
+          make_latest: ${{ needs.meta.outputs.prerelease == 'false' }}
+          files: dist/*
+      # Opt-in pre-release channel: one fixed release whose latest.json always
+      # names the newest build (stable or pre-release). Never moves backwards.
+      - name: Update the pre-release channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          channel=update-channel-prerelease
+          if ! gh release view "$channel" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$channel" --repo "$REPO" --prerelease --latest=false \
+              --title "Pre-release update channel" \
+              --notes "Used by the app's updater for people who turn on \"Get pre-release versions\". Download installers from the versioned releases instead."
+          fi
+          rm -f /tmp/current.json
+          gh release download "$channel" --repo "$REPO" --pattern latest.json --output /tmp/current.json 2>/dev/null || true
+          python3 - <<'PY'
+          import json, os, re, sys
+          def key(v):
+              m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", v)
+              major, minor, patch, rc = m.groups()
+              return (int(major), int(minor), int(patch), int(rc) if rc else 10**9)
+          new = json.load(open("dist/latest.json"))["version"]
+          try:
+              cur = json.load(open("/tmp/current.json"))["version"]
+          except Exception:
+              cur = None
+          if cur and key(cur) > key(new):
+              print(f"channel already has {cur}, newer than {new}; leaving it")
+              sys.exit(0)
+          open(os.environ["GITHUB_ENV"], "a").write("CHANNEL_UPDATE=1\n")
+          print(f"channel: {cur} -> {new}")
+          PY
+      - name: Publish to the pre-release channel
+        if: env.CHANNEL_UPDATE == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh release upload update-channel-prerelease dist/latest.json --clobber --repo "$REPO"

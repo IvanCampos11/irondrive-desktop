@@ -1,0 +1,18 @@
+# Rust
+/src-tauri/target/
+/src-tauri/gen/schemas/
+**/*.rs.bk
+*.pdb
+
+# Frontend
+/node_modules
+/dist/
+
+# Release scripts
+__pycache__/
+
+# Editors / OS
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea/
